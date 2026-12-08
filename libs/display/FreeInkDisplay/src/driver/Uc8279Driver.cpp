@@ -87,6 +87,7 @@ void Uc8279Driver::triggerGrayRefresh(EpdBus& bus, bool turnOff) {
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy((_directGrayPass ? " 8279_DIRECT_GRAY_DRF" : " 8279_gray_DRF"));
+  _lastRefreshMs = millis();
   if (turnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279_gray_POF");
@@ -101,6 +102,7 @@ void Uc8279Driver::triggerGrayRefresh(EpdBus& bus, bool turnOff) {
 void Uc8279Driver::initController(EpdBus& bus) {
   sendScript(bus, kUc8279X3_Init, sizeof(kUc8279X3_Init));
   _isScreenOn = false;
+  _lastRefreshMs = 0;
   _firstRefresh = true;
   _oldPlaneValid = false;
   // Force the first two content paints after boot to GC. CrossPoint paints the
@@ -224,6 +226,7 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   // Spend one unit of the boot initial-full budget per GC refresh, so the first
   // couple of content screens after boot are strong clears (see displayStart).
   if (_pendingUsedGc && _initialFullsRemaining > 0) _initialFullsRemaining--;
+  _lastRefreshMs = millis();
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
@@ -242,6 +245,14 @@ void Uc8279Driver::requestResync(uint8_t settlePasses) {
 void Uc8279Driver::skipInitialResync() {
   _oldPlaneValid = true;       // caller asserts the panel already holds a valid frame
   _initialFullsRemaining = 0;  // ...so don't force the boot clears
+}
+
+void Uc8279Driver::controllerIdle(EpdBus& bus) {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
+  if (!_isScreenOn || _pendingRefresh || _directGrayPass || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8279_IDLE_POF");
+  _isScreenOn = false;
 }
 
 void Uc8279Driver::deepSleep(EpdBus& bus) {
