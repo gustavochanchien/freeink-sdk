@@ -589,51 +589,19 @@ void Uc8253X3Driver::controllerIdle(EpdBus& bus) {
 
 bool Uc8253X3Driver::displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                                    RefreshMode mode, bool turnOff) {
-  if (!fb || w == 0 || h == 0 || x >= _w || y >= _h) return false;
-  if (mode != RefreshMode::Fast || !_redRamSynced || _inGrayscaleMode || _directGrayOnPanel || _directGrayPass ||
-      _forceFullSyncNext || _initialFullSyncsRemaining > 0) {
-    return false;
-  }
-  if (!_isScreenOn && !turnOff && !_idleParked) return false;
-
-  const uint16_t xEndRaw = static_cast<uint16_t>((x + w - 1 < _w - 1) ? (x + w - 1) : (_w - 1));
-  const uint16_t yEnd = static_cast<uint16_t>((y + h - 1 < _h - 1) ? (y + h - 1) : (_h - 1));
-  const uint16_t xs = static_cast<uint16_t>(x & ~7u);
-  const uint16_t xe = static_cast<uint16_t>((xEndRaw | 7u) < _w ? (xEndRaw | 7u) : (_w - 1));
-  const uint16_t winW = static_cast<uint16_t>(xe - xs + 1);
-  const uint16_t winH = static_cast<uint16_t>(yEnd - y + 1);
-
-  // Fall back to full-panel refresh if dirty region exceeds 60% of the screen.
-  if (static_cast<uint32_t>(winW) * winH * 10u > static_cast<uint32_t>(_w) * _h * 6u) {
-    return false;
-  }
-
-  const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEnd);
-  const uint16_t gateYEnd = static_cast<uint16_t>((_h - 1) - y);
-  const uint8_t win[9] = {static_cast<uint8_t>(xs >> 8),        static_cast<uint8_t>(xs & 0xFF),
-                          static_cast<uint8_t>(xe >> 8),        static_cast<uint8_t>(xe & 0xFF),
-                          static_cast<uint8_t>(gateYStart >> 8), static_cast<uint8_t>(gateYStart & 0xFF),
-                          static_cast<uint8_t>(gateYEnd >> 8),   static_cast<uint8_t>(gateYEnd & 0xFF),
-                          0x01};
-  const uint16_t xByteStart = static_cast<uint16_t>(xs / 8);
-  const uint16_t winWb = static_cast<uint16_t>(winW / 8);
-  const bool useUltra = _fastUiMode && !_readerRefresh;
-
-  bus.cmd(CMD_PARTIAL_IN);
-  bus.cmdData(CMD_PARTIAL_WINDOW, win, sizeof(win));
-  loadBankCdi(bus, 0x29, 0x07, useUltra ? _cfg.ultra : _cfg.fast);
-  bus.sendWindowFlipped(CMD_DTM2, fb, _wb, xByteStart, winWb, y, yEnd);
-  bus.cmd(CMD_DATA_STOP);
-  triggerRefresh(bus, turnOff, useUltra ? " X3_WIN_ULTRA" : " X3_WIN_DRF");
-  bus.sendWindowFlipped(CMD_DTM1, fb, _wb, xByteStart, winWb, y, yEnd);
-  bus.cmd(CMD_DATA_STOP);
-  bus.cmd(CMD_PARTIAL_OUT);
-
-  if (useUltra) {
-    _needsTurboClean = true;
-    _lastUltraMs = millis();
-  }
-  return true;
+  // Real UC8253 X3 hardware verification showed PTL partial-window writes with
+  // non-zero HRST / PTIN across idle POF stall or drop keyboard focus updates.
+  // At 16 MHz SPI, a full 792x528 plane takes only ~26 ms, so always fall back
+  // to the verified full-frame differential display() path on UC8253.
+  (void)bus;
+  (void)fb;
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+  (void)mode;
+  (void)turnOff;
+  return false;
 }
 
 bool Uc8253X3Driver::hasPendingMaintenance() const {
