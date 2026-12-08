@@ -49,6 +49,7 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
       {lut_x3_vcom_gc, lut_x3_ww_gc, lut_x3_bw_gc, lut_x3_wb_gc, lut_x3_bb_gc},
       {lut_x3_vcom_aa_pre_bw_mid, lut_x3_ww_aa_pre_bw_mid, lut_x3_bw_aa_pre_bw_mid, lut_x3_wb_aa_pre_bw_mid,
        lut_x3_bb_aa_pre_bw_mid},
+      {lut_x3_vcom_ultra, lut_x3_ww_ultra, lut_x3_bw_ultra, lut_x3_wb_ultra, lut_x3_bb_ultra},
       42,  // controller accepts 42 bytes of each 43-byte array
       &directGray,
   };
@@ -173,6 +174,8 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayOnPanel = false;
+  _needsTurboClean = false;
+  _lastUltraMs = 0;
   initController(bus);
 }
 
@@ -223,9 +226,19 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
-    // _fast turbo differential; DTM1 retains the previous frame.
-    loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+    // _fast turbo differential (or opt-in _ultra for rapid UI navigation); DTM1 retains previous frame.
+    const bool useUltra = _fastUiMode && !_readerRefresh;
+    loadBankCdi(bus, 0x29, 0x07, useUltra ? _cfg.ultra : _cfg.fast);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+    if (useUltra) {
+      _needsTurboClean = true;
+      _lastUltraMs = millis();
+    } else {
+      _needsTurboClean = false;
+    }
+  }
+  if (doFullSync || doHalfSync) {
+    _needsTurboClean = false;
   }
 
   // PON only when the rails are down: a redundant PON on a powered UC8253 gives
@@ -567,11 +580,74 @@ void Uc8253X3Driver::skipInitialResync() {
 
 void Uc8253X3Driver::controllerIdle(EpdBus& bus) {
   constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
-  if (!_isScreenOn || _directGrayPass || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  if (!_isScreenOn || _directGrayPass || _needsTurboClean || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" X3_IDLE_POF");
   _isScreenOn = false;
   _idleParked = true;
+}
+
+bool Uc8253X3Driver::displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                   RefreshMode mode, bool turnOff) {
+  if (!fb || w == 0 || h == 0 || x >= _w || y >= _h) return false;
+  if (mode != RefreshMode::Fast || !_redRamSynced || _inGrayscaleMode || _directGrayOnPanel || _directGrayPass ||
+      _forceFullSyncNext || _initialFullSyncsRemaining > 0) {
+    return false;
+  }
+  if (!_isScreenOn && !turnOff && !_idleParked) return false;
+
+  const uint16_t xEndRaw = static_cast<uint16_t>((x + w - 1 < _w - 1) ? (x + w - 1) : (_w - 1));
+  const uint16_t yEnd = static_cast<uint16_t>((y + h - 1 < _h - 1) ? (y + h - 1) : (_h - 1));
+  const uint16_t xs = static_cast<uint16_t>(x & ~7u);
+  const uint16_t xe = static_cast<uint16_t>((xEndRaw | 7u) < _w ? (xEndRaw | 7u) : (_w - 1));
+  const uint16_t winW = static_cast<uint16_t>(xe - xs + 1);
+  const uint16_t winH = static_cast<uint16_t>(yEnd - y + 1);
+
+  // Fall back to full-panel refresh if dirty region exceeds 60% of the screen.
+  if (static_cast<uint32_t>(winW) * winH * 10u > static_cast<uint32_t>(_w) * _h * 6u) {
+    return false;
+  }
+
+  const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEnd);
+  const uint16_t gateYEnd = static_cast<uint16_t>((_h - 1) - y);
+  const uint8_t win[9] = {static_cast<uint8_t>(xs >> 8),        static_cast<uint8_t>(xs & 0xFF),
+                          static_cast<uint8_t>(xe >> 8),        static_cast<uint8_t>(xe & 0xFF),
+                          static_cast<uint8_t>(gateYStart >> 8), static_cast<uint8_t>(gateYStart & 0xFF),
+                          static_cast<uint8_t>(gateYEnd >> 8),   static_cast<uint8_t>(gateYEnd & 0xFF),
+                          0x01};
+  const uint16_t xByteStart = static_cast<uint16_t>(xs / 8);
+  const uint16_t winWb = static_cast<uint16_t>(winW / 8);
+  const bool useUltra = _fastUiMode && !_readerRefresh;
+
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmdData(CMD_PARTIAL_WINDOW, win, sizeof(win));
+  loadBankCdi(bus, 0x29, 0x07, useUltra ? _cfg.ultra : _cfg.fast);
+  bus.sendWindowFlipped(CMD_DTM2, fb, _wb, xByteStart, winWb, y, yEnd);
+  bus.cmd(CMD_DATA_STOP);
+  triggerRefresh(bus, turnOff, useUltra ? " X3_WIN_ULTRA" : " X3_WIN_DRF");
+  bus.sendWindowFlipped(CMD_DTM1, fb, _wb, xByteStart, winWb, y, yEnd);
+  bus.cmd(CMD_DATA_STOP);
+  bus.cmd(CMD_PARTIAL_OUT);
+
+  if (useUltra) {
+    _needsTurboClean = true;
+    _lastUltraMs = millis();
+  }
+  return true;
+}
+
+bool Uc8253X3Driver::hasPendingMaintenance() const {
+  constexpr unsigned long TURBO_SETTLE_IDLE_MS = 1200;
+  return _needsTurboClean && _redRamSynced && !_inGrayscaleMode && !_directGrayPass &&
+         (millis() - _lastUltraMs >= TURBO_SETTLE_IDLE_MS);
+}
+
+void Uc8253X3Driver::runMaintenance(EpdBus& bus) {
+  if (!hasPendingMaintenance()) return;
+  _needsTurboClean = false;
+  // Non-flashing scrub straight from controller DTM2 RAM (WW==BW, WB==BB).
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
+  triggerRefresh(bus, false, " X3_TURBO_SETTLE");
 }
 
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
@@ -579,6 +655,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _idleParked = false;
+  _needsTurboClean = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

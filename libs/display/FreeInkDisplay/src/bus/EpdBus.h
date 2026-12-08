@@ -198,6 +198,12 @@ class EpdBus {
   // mid-stream. (cmd uses its own CS pulse, matching the OEM sequence.)
   void sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes);
 
+  // Send only the byte-aligned rectangular sub-window [xByteStart, xByteStart+winWidthBytes)
+  // x [yStart, yEndInclusive] Y-flipped (bottom row first) in ONE CS-low burst,
+  // matching a UC8253/UC8279 PTL hardware partial window.
+  void sendWindowFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t fullWidthBytes, uint16_t xByteStart,
+                         uint16_t winWidthBytes, uint16_t yStart, uint16_t yEndInclusive);
+
   // sendPlaneFlipped() with every byte complemented on the way out (chunked, no
   // host-side inverted copy). Presents an "old" plane as the target's opposite
   // so a differential waveform re-drives every pixel toward its target.

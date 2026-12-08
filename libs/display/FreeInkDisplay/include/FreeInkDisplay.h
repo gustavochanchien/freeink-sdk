@@ -282,6 +282,10 @@ class FreeInkDisplay {
 
   // EXPERIMENTAL: Windowed update - display only a rectangular region
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+  // Hardware partial-window B/W update for aligned physical coordinates; falls back to displayBuffer().
+  void displayRegion(uint16_t x, uint16_t y, uint16_t w, uint16_t h, RefreshMode mode = FAST_REFRESH,
+                     bool turnOffScreen = false);
+  void setFastUiMode(bool enabled);
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
   bool canUpdateGrayscaleWindow() const;

@@ -1029,6 +1029,8 @@ constexpr BatteryGaugeConfig NO_GAUGE = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0
 
 // Shared display SPI default for every Xteink board and controller variant.
 constexpr uint32_t XTEINK_DISPLAY_SPI_HZ = 10000000u;
+// X3 panels (UC8253 / UC8279d) support 16-20 MHz serial write clocks.
+constexpr uint32_t XTEINK_X3_DISPLAY_SPI_HZ = 16000000u;
 
 // --- Xteink X4 — ESP32-C3, SSD1677 (800x480) ---------------------------------
 // Default 10 MHz, like the other Xteink profiles. Preserve the explicit legacy
@@ -1083,7 +1085,7 @@ constexpr BoardProfile XTEINK_X3 = {
     792,
     528,
     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
-    XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 10 MHz
+    XTEINK_X3_DISPLAY_SPI_HZ,  // displaySpiHz: 16 MHz (UC8253 rated)
     // powerEnable=GPIO13 = the X3 SD-rail power switch (active-high; HIGH at boot
     // powers the card, the sleep path drives it LOW). Confirmed by X3 factory-firmware
     // RE: setup() does digitalWrite(13,HIGH); every deep-sleep does digitalWrite(13,LOW).
@@ -1122,7 +1124,7 @@ constexpr BoardProfile XTEINK_X3_UC8279 = {
     792,
     528,
     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
-    XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 10 MHz
+    XTEINK_X3_DISPLAY_SPI_HZ,  // displaySpiHz: 16 MHz (UC8279d rated to 20 MHz)
     {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},  // SD powerEnable=GPIO13 (active-high) — see XTEINK_X3
     {0, 1, 2, 3, 4, 5, 3, false},
     0,

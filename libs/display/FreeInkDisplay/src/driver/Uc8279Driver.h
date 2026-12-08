@@ -43,9 +43,15 @@ class Uc8279Driver : public PanelDriver {
   void controllerIdle(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                     RefreshMode mode, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   bool supportsAsyncDisplay() const override { return true; }
+  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setFastUiMode(bool enabled) override { _fastUiMode = enabled; }
+  bool hasPendingMaintenance() const override;
+  void runMaintenance(EpdBus& bus) override;
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
@@ -125,6 +131,10 @@ class Uc8279Driver : public PanelDriver {
   bool _pendingRefresh = false;
   bool _pendingTurnOff = false;
   bool _pendingUsedGc = false;  // this refresh ran the GC bank (spends the budget)
+  bool _readerRefresh = false;
+  bool _fastUiMode = false;
+  bool _needsTurboClean = false;
+  unsigned long _lastUltraMs = 0;
 };
 
 PanelDriver& uc8279Driver();
