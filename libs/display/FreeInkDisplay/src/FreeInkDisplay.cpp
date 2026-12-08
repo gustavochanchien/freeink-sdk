@@ -739,6 +739,34 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 
 void FreeInkDisplay::displayBufferAsync(RefreshMode mode) { displayAsyncImpl(mode, /*turnOffScreen=*/false); }
 
+void FreeInkDisplay::displayRegion(uint16_t x, uint16_t y, uint16_t w, uint16_t h, RefreshMode mode,
+                                   bool turnOffScreen) {
+  if (!_driver || _inverted || _inversionDirty || mode != FAST_REFRESH) {
+    displayBuffer(mode, turnOffScreen);
+    return;
+  }
+  bool handled = false;
+  {
+    cancelGrayscalePass();
+    _grayPassFailed = false;
+    DisplayPmLock pmLock;
+    syncPendingAsync();
+    handled = _driver->displayRegion(_bus, frameBuffer, x, y, w, h, toInternal(mode), turnOffScreen);
+  }
+  if (!handled) {
+    displayBuffer(mode, turnOffScreen);
+    return;
+  }
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  _shadowValid = false;
+#endif
+  _inversionDirty = false;
+}
+
+void FreeInkDisplay::setFastUiMode(bool enabled) {
+  if (_driver) _driver->setFastUiMode(enabled);
+}
+
 void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow) {
   cancelGrayscalePass();
   _grayPassFailed = false;

@@ -112,6 +112,8 @@ void Uc8279Driver::initController(EpdBus& bus) {
 void Uc8279Driver::begin(EpdBus& bus) {
   _directGrayOnPanel = false;
   _directGrayPass = false;
+  _needsTurboClean = false;
+  _lastUltraMs = 0;
   bus.reset(50);
   _forceFullSyncNext = false;
   initController(bus);
@@ -179,8 +181,15 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
   // to the AA pre-conditioning pass (FUN_42015944), not plain GC/DU refreshes.
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(_firstRefresh ? kUc8279X3_CdiFirst : kUc8279X3_CdiLater);
-  loadBank(bus, useGc ? kUc8279X3_BwGc : kUc8279X3_BwDu);
+  const bool useUltra = !useGc && _fastUiMode && !_readerRefresh;
+  loadBank(bus, useGc ? kUc8279X3_BwGc : (useUltra ? kUc8279X3_BwUltra : kUc8279X3_BwDu));
   _pendingUsedGc = useGc;
+  if (useUltra) {
+    _needsTurboClean = true;
+    _lastUltraMs = millis();
+  } else {
+    _needsTurboClean = false;
+  }
 
   if (!_isScreenOn) {
     bus.cmd(CMD_POWER_ON);
@@ -242,6 +251,76 @@ void Uc8279Driver::requestResync(uint8_t settlePasses) {
 void Uc8279Driver::skipInitialResync() {
   _oldPlaneValid = true;       // caller asserts the panel already holds a valid frame
   _initialFullsRemaining = 0;  // ...so don't force the boot clears
+}
+
+bool Uc8279Driver::displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                 RefreshMode mode, bool turnOff) {
+  if (!fb || w == 0 || h == 0 || x >= _w || y >= _h) return false;
+  if (mode != RefreshMode::Fast || _firstRefresh || !_oldPlaneValid || _inGrayscaleMode || _directGrayOnPanel ||
+      _directGrayPass || _forceFullSyncNext || _initialFullsRemaining > 0 || _pendingRefresh) {
+    return false;
+  }
+
+  const uint16_t xEndRaw = static_cast<uint16_t>((x + w - 1 < _w - 1) ? (x + w - 1) : (_w - 1));
+  const uint16_t yEnd = static_cast<uint16_t>((y + h - 1 < _h - 1) ? (y + h - 1) : (_h - 1));
+  const uint16_t xs = static_cast<uint16_t>(x & ~7u);
+  const uint16_t xe = static_cast<uint16_t>((xEndRaw | 7u) < _w ? (xEndRaw | 7u) : (_w - 1));
+  const uint16_t winW = static_cast<uint16_t>(xe - xs + 1);
+  const uint16_t winH = static_cast<uint16_t>(yEnd - y + 1);
+
+  if (static_cast<uint32_t>(winW) * winH * 10u > static_cast<uint32_t>(_w) * _h * 6u) {
+    return false;
+  }
+
+  const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEnd);
+  const uint16_t gateYEnd = static_cast<uint16_t>((_h - 1) - y);
+  const uint8_t win[9] = {static_cast<uint8_t>(xs >> 8),        static_cast<uint8_t>(xs & 0xFF),
+                          static_cast<uint8_t>(xe >> 8),        static_cast<uint8_t>(xe & 0xFF),
+                          static_cast<uint8_t>(gateYStart >> 8), static_cast<uint8_t>(gateYStart & 0xFF),
+                          static_cast<uint8_t>(gateYEnd >> 8),   static_cast<uint8_t>(gateYEnd & 0xFF),
+                          0x01};
+  const uint16_t xByteStart = static_cast<uint16_t>(xs / 8);
+  const uint16_t winWb = static_cast<uint16_t>(winW / 8);
+  const bool useUltra = _fastUiMode && !_readerRefresh;
+
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmdData(CMD_PARTIAL_WINDOW, win, sizeof(win));
+  bus.sendWindowFlipped(CMD_DTM2, fb, _wb, xByteStart, winWb, y, yEnd);
+  bus.cmd(CMD_DATA_STOP);
+
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(kUc8279X3_CdiLater);
+  loadBank(bus, useUltra ? kUc8279X3_BwUltra : kUc8279X3_BwDu);
+  triggerGrayRefresh(bus, turnOff);
+
+  bus.sendWindowFlipped(CMD_DTM1, fb, _wb, xByteStart, winWb, y, yEnd);
+  bus.cmd(CMD_DATA_STOP);
+  // Restore the full 792x528 PTL window so subsequent displayStart() calls align.
+  grayWindowIn(bus);
+  bus.cmd(CMD_PARTIAL_OUT);
+
+  if (useUltra) {
+    _needsTurboClean = true;
+    _lastUltraMs = millis();
+  }
+  return true;
+}
+
+bool Uc8279Driver::hasPendingMaintenance() const {
+  constexpr unsigned long TURBO_SETTLE_IDLE_MS = 1200;
+  return _needsTurboClean && _oldPlaneValid && !_pendingRefresh && !_inGrayscaleMode && !_directGrayPass &&
+         (millis() - _lastUltraMs >= TURBO_SETTLE_IDLE_MS);
+}
+
+void Uc8279Driver::runMaintenance(EpdBus& bus) {
+  if (!hasPendingMaintenance()) return;
+  _needsTurboClean = false;
+  grayWindowIn(bus);
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(kUc8279X3_CdiLater);
+  loadBank(bus, kUc8279X3_BwSettle);
+  triggerGrayRefresh(bus, false);
+  bus.cmd(CMD_PARTIAL_OUT);
 }
 
 void Uc8279Driver::deepSleep(EpdBus& bus) {

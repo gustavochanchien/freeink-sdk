@@ -482,6 +482,15 @@ void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t hei
   }
 }
 
+void EpdBus::sendWindowFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t fullWidthBytes, uint16_t xByteStart,
+                               uint16_t winWidthBytes, uint16_t yStart, uint16_t yEndInclusive) {
+  cmd(ramCmd);
+  auto txn = beginTxn();
+  for (int y = static_cast<int>(yEndInclusive); y >= static_cast<int>(yStart); y--) {
+    txn.writeBytes(plane + static_cast<uint32_t>(y) * fullWidthBytes + xByteStart, winWidthBytes);
+  }
+}
+
 void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint16_t height,
                                       uint16_t widthBytes) {
   // Streams ~plane[i] row-reversed without a host-side copy of the inverted

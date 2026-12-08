@@ -99,6 +99,26 @@ class PanelDriver {
     (void)fb;
   }
 
+  // Hardware partial-window B/W refresh: uploads and refreshes only the aligned
+  // physical panel rectangle [x, x+w) x [y, y+h). Returns false when unsupported
+  // or when a full-panel refresh is required (caller falls back to display()).
+  virtual bool displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                             RefreshMode mode, bool turnOff) {
+    (void)bus;
+    (void)fb;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    (void)mode;
+    (void)turnOff;
+    return false;
+  }
+
+  // Opt-in shortened single-phase UI waveform for fast menus/scrolling (only used
+  // while readerRefresh is false; followed by idle ghost-scrub maintenance).
+  virtual void setFastUiMode(bool enabled) { (void)enabled; }
+
   // Re-seed the controller's host-managed previous-frame plane (SSD1677 RED RAM)
   // with `buf`, WITHOUT triggering a refresh. A dual-buffer fast refresh only
   // writes RED from `prev` at its start, so between refreshes RED holds the frame
