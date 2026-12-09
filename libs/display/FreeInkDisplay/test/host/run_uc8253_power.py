@@ -127,6 +127,9 @@ int main() {
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
  // Idle POF after 1.5 s static display; wake stays on Fast without Half promotion.
+ const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
+ const auto ultraVcom = freeink::uc8253X3DefaultConfig().ultra.vcom;
+ const auto halfVcom = freeink::uc8253X3DefaultConfig().half.vcom;
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  const auto pofBefore = bus.powerOffs;
  const auto ponBefore = bus.powerOns;
@@ -139,14 +142,42 @@ int main() {
  assert(bus.powerOffs == pofBefore + 1);
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
  assert(bus.powerOns == ponBefore + 1);
- const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
  assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
  // Explicit turnOff still promotes the next wake to Half.
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, true);
  d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
- const auto halfVcom = freeink::uc8253X3DefaultConfig().half.vcom;
  assert(bus.lastBank == std::vector<uint8_t>(halfVcom, halfVcom + 42));
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power, idle POF and Direct grayscale\\n";
+ // Default Fast UI mode stays off (_fast LUT, no pending maintenance).
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ // Opt-in Fast UI mode uses _ultra only when not in reader mode, then settles via _half after 1.2 s.
+ d.setFastUiMode(true);
+ d.setReaderRefresh(true);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ d.setReaderRefresh(false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(ultraVcom, ultraVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ fakeMillisRef() += 1200;
+ assert(d.hasPendingMaintenance());
+ // controllerIdle waits until pending turbo settle finishes.
+ const auto pofDuringTurbo = bus.powerOffs;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofDuringTurbo);
+ const auto refBeforeSettle = bus.refreshes;
+ d.runMaintenance(bus);
+ assert(bus.refreshes == refBeforeSettle + 1);
+ assert(bus.lastBank == std::vector<uint8_t>(halfVcom, halfVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ // deepSleep clears pending maintenance cleanly.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ d.deepSleep(bus);
+ fakeMillisRef() += 1200;
+ assert(!d.hasPendingMaintenance());
+ std::cout << "PASS: UC8253 boot cleans, gray baseline, power, idle POF, Turbo UI settle and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"
