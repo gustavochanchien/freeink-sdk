@@ -178,6 +178,8 @@ class Ssd1677Driver : public PanelDriver {
   void initController(EpdBus& bus);
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);
   void writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, uint32_t size);
+  void writeRamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* plane, uint16_t xByteStart, uint16_t winWidthBytes,
+                      uint16_t yStart, uint16_t numRows);
   // async: fire MASTER_ACTIVATION and return without waiting on BUSY.
   void refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async = false, bool grayRecovery = false);
   // Blocking CLOCK_ON|ANALOG_ON activation; no-op when already powered.
@@ -202,6 +204,13 @@ class Ssd1677Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _inGrayscaleMode = false;
   bool _customLutActive = false;
+  // Changed-row Y-band tracking (adapted from InkBoy/esp32-ws154 mixed_planes):
+  // when _ramSpanKnown is true, every row outside [_lastDirtyFirst.._lastDirtyLast]
+  // already has BW == RED == displayed frame in controller RAM, so differential
+  // uploads only need the union of the previous dirty span and newly changed rows.
+  bool _ramSpanKnown = false;
+  int16_t _lastDirtyFirst = 0;
+  int16_t _lastDirtyLast = -1;
   // Async 0xFC updates cannot issue the separate power-off activation until the
   // display waveform completes; displayFinish() consumes this flag.
   bool _pendingPowerOff = false;

@@ -18,8 +18,8 @@
 #if FREEINK_DEVICE_PICCO
 #include <esp_heap_caps.h>
 #endif
+#include <algorithm>
 #include <cstring>
-#include <vector>
 
 #include "../lut/Ssd1677Luts.h"
 
@@ -534,6 +534,9 @@ void Ssd1677Driver::initController(EpdBus& bus) {
   bus.waitBusy(" CMD_AUTO_WRITE_RED_RAM");
 
   _isScreenOn = false;
+  _ramSpanKnown = false;
+  _lastDirtyFirst = static_cast<int16_t>(_h);
+  _lastDirtyLast = -1;
   // Override boards can't use _isScreenOn to detect a cold start (their fast
   // sequence powers down after every page), so arm an explicit one-shot full
   // refresh for the first paint — it clears the boot screen and seeds the baseline.
@@ -591,6 +594,20 @@ void Ssd1677Driver::writeRam(EpdBus& bus, uint8_t ramCmd, const uint8_t* data, u
 #endif
   bus.cmd(ramCmd);
   bus.data(data, static_cast<uint16_t>(size));
+}
+
+void Ssd1677Driver::writeRamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* plane, uint16_t xByteStart,
+                                   uint16_t winWidthBytes, uint16_t yStart, uint16_t numRows) {
+  if (xByteStart == 0 && winWidthBytes == _wb) {
+    writeRam(bus, ramCmd, plane + static_cast<uint32_t>(yStart) * _wb, static_cast<uint32_t>(numRows) * _wb);
+    return;
+  }
+  bus.cmd(ramCmd);
+  auto txn = bus.beginTxn();
+  for (uint16_t row = 0; row < numRows; ++row) {
+    const uint32_t srcOffset = static_cast<uint32_t>(yStart + row) * _wb + xByteStart;
+    txn.writeBytes(plane + srcOffset, winWidthBytes);
+  }
 }
 
 void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async, bool grayRecovery) {
@@ -918,9 +935,9 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     }
   }
 
-  setRamArea(bus, 0, 0, _w, _h);
-
   if (_cfg.blackPulseClean && mode == RefreshMode::Half) {
+    setRamArea(bus, 0, 0, _w, _h);
+    _ramSpanKnown = false;
     // metalio-hw-test lv_adapter_display.cc::PeriodicBlackPulseClear: avoid
     // the multi-flash OTP D7 waveform, using old -> black -> target via FC.
     // Cold controller RAM has no valid previous image; the demo seeds white.
@@ -935,11 +952,49 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     // Only the final phase may defer completion or power down.
     refresh(bus, RefreshMode::Fast, turnOff, async);
   } else {
+    bool uploadedDirtyBand = false;
     if (mode != RefreshMode::Fast) {
+      setRamArea(bus, 0, 0, _w, _h);
       writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
       if (_cfg.piccoWaveforms) setRamArea(bus, 0, 0, _w, _h);
       writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
-    } else {
+      _ramSpanKnown = !_cfg.piccoWaveforms;
+      _lastDirtyFirst = static_cast<int16_t>(_h);
+      _lastDirtyLast = -1;
+    } else if (prev != nullptr && _ramSpanKnown && !_cfg.piccoWaveforms && !_cfg.blackPulseClean && !_darkBackground) {
+      // Changed-row Y-band upload: scan fb vs prev to find changed rows, then
+      // upload the union with the previous dirty span so stale diff rows clear.
+      int16_t dirtyFirst = static_cast<int16_t>(_h);
+      int16_t dirtyLast = -1;
+      for (uint16_t row = 0; row < _h; ++row) {
+        const uint32_t off = static_cast<uint32_t>(row) * _wb;
+        if (memcmp(fb + off, prev + off, _wb) != 0) {
+          if (dirtyFirst == static_cast<int16_t>(_h)) dirtyFirst = static_cast<int16_t>(row);
+          dirtyLast = static_cast<int16_t>(row);
+        }
+      }
+      const int16_t uploadFirst = std::min(dirtyFirst, _lastDirtyFirst);
+      const int16_t uploadLast = std::max(dirtyLast, _lastDirtyLast);
+      if (uploadFirst > uploadLast) {
+        // Frame identical and no stale diff rows in controller RAM: 0 bytes to upload.
+        uploadedDirtyBand = true;
+        _lastDirtyFirst = static_cast<int16_t>(_h);
+        _lastDirtyLast = -1;
+      } else {
+        const uint16_t uploadRows = static_cast<uint16_t>(uploadLast - uploadFirst + 1);
+        if (static_cast<uint32_t>(uploadRows) * 10u <= static_cast<uint32_t>(_h) * 6u) {
+          setRamArea(bus, 0, static_cast<uint16_t>(uploadFirst), _w, uploadRows);
+          writeRamWindow(bus, CMD_WRITE_RAM_BW, fb, 0, _wb, static_cast<uint16_t>(uploadFirst), uploadRows);
+          writeRamWindow(bus, CMD_WRITE_RAM_RED, prev, 0, _wb, static_cast<uint16_t>(uploadFirst), uploadRows);
+          uploadedDirtyBand = true;
+          _lastDirtyFirst = dirtyFirst;
+          _lastDirtyLast = dirtyLast;
+        }
+      }
+    }
+
+    if (mode == RefreshMode::Fast && !uploadedDirtyBand) {
+      setRamArea(bus, 0, 0, _w, _h);
       writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
       if (_darkBackground && _cfg.piccoWaveforms && _cfg.fastLut == lut_picco_depg_custom_fast) {
         // Re-drive every pixel toward its target instead of idling the black background.
@@ -952,6 +1007,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
           bus.data(chunk, count);
           offset += count;
         }
+        _ramSpanKnown = false;
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
         EPD_LOG("[SSD1677] dark FAST: 8+rest+9 frames, Sticky voltages, RED=complement(target)\n");
 #endif
@@ -960,6 +1016,11 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
         // Single-buffer (prev == nullptr): RED already holds it from last refresh.
         if (_cfg.piccoWaveforms) setRamArea(bus, 0, 0, _w, _h);
         writeRam(bus, CMD_WRITE_RAM_RED, prev, _bufferSize);
+        _ramSpanKnown = !_cfg.piccoWaveforms && !_cfg.blackPulseClean;
+        _lastDirtyFirst = 0;
+        _lastDirtyLast = static_cast<int16_t>(_h) - 1;
+      } else {
+        _ramSpanKnown = false;
       }
     }
 
@@ -976,6 +1037,9 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
+    _ramSpanKnown = !_cfg.piccoWaveforms;
+    _lastDirtyFirst = static_cast<int16_t>(_h);
+    _lastDirtyLast = -1;
   }
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
   if (!async && _pendingPowerOff) {
@@ -1006,37 +1070,23 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // The refresh compares the whole panel, so RED outside the window must match.
   restoreTextAaBaseline(bus, true);
   _textAa.invalidate();
-  const uint16_t windowWidthBytes = w / 8;
-  const uint32_t windowBufferSize = static_cast<uint32_t>(windowWidthBytes) * h;
-
-  std::vector<uint8_t> windowBuffer(windowBufferSize);
-  for (uint16_t row = 0; row < h; row++) {
-    const uint16_t srcY = y + row;
-    const uint32_t srcOffset = static_cast<uint32_t>(srcY) * _wb + (x / 8);
-    const uint32_t dstOffset = static_cast<uint32_t>(row) * windowWidthBytes;
-    memcpy(&windowBuffer[dstOffset], &fb[srcOffset], windowWidthBytes);
-  }
+  _ramSpanKnown = false;
+  const uint16_t xByteStart = static_cast<uint16_t>(x / 8);
+  const uint16_t windowWidthBytes = static_cast<uint16_t>(w / 8);
 
   setRamArea(bus, x, y, w, h);
-  writeRam(bus, CMD_WRITE_RAM_BW, windowBuffer.data(), windowBufferSize);
+  writeRamWindow(bus, CMD_WRITE_RAM_BW, fb, xByteStart, windowWidthBytes, y, h);
 
   if (prev != nullptr) {
-    std::vector<uint8_t> previousWindow(windowBufferSize);
-    for (uint16_t row = 0; row < h; row++) {
-      const uint16_t srcY = y + row;
-      const uint32_t srcOffset = static_cast<uint32_t>(srcY) * _wb + (x / 8);
-      const uint32_t dstOffset = static_cast<uint32_t>(row) * windowWidthBytes;
-      memcpy(&previousWindow[dstOffset], &prev[srcOffset], windowWidthBytes);
-    }
-    writeRam(bus, CMD_WRITE_RAM_RED, previousWindow.data(), windowBufferSize);
+    writeRamWindow(bus, CMD_WRITE_RAM_RED, prev, xByteStart, windowWidthBytes, y, h);
   }
 
   refresh(bus, RefreshMode::Fast, turnOff);
 
   if (prev == nullptr) {
     setRamArea(bus, x, y, w, h);
-    writeRam(bus, CMD_WRITE_RAM_BW, windowBuffer.data(), windowBufferSize);
-    writeRam(bus, CMD_WRITE_RAM_RED, windowBuffer.data(), windowBufferSize);
+    writeRamWindow(bus, CMD_WRITE_RAM_BW, fb, xByteStart, windowWidthBytes, y, h);
+    writeRamWindow(bus, CMD_WRITE_RAM_RED, fb, xByteStart, windowWidthBytes, y, h);
   }
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
@@ -1052,9 +1102,11 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
   setRamArea(bus, 0, 0, _w, _h);
   writeRam(bus, CMD_WRITE_RAM_RED, buf, _bufferSize);
   _textAaRestoreOwed = false;
+  _ramSpanKnown = false;
 }
 
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
+  _ramSpanKnown = false;
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
     _absoluteInput = false;
@@ -1329,6 +1381,7 @@ bool Ssd1677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* 
 }
 
 void Ssd1677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  _ramSpanKnown = false;
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
@@ -1390,6 +1443,7 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
+  _ramSpanKnown = false;
   // Stock parity (_powerOff): park the border at its init value so it is not left
   // driven with the full-refresh waveform through deep sleep, then power down
   // analog/clock. Stock does not touch CTRL1 here.
