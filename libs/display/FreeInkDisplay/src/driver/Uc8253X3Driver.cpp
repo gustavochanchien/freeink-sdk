@@ -41,6 +41,8 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
   static constexpr Uc8253LutBank directGray = {
       kUltraChipDirectGray[0], kUltraChipDirectGray[4], kUltraChipDirectGray[2],
       kUltraChipDirectGray[3], kUltraChipDirectGray[1]};
+  static constexpr Uc8253LutBank pulseBank = {
+      lut_x3_vcom_pulse, lut_x3_ww_pulse, lut_x3_bw_pulse, lut_x3_wb_pulse, lut_x3_bb_pulse};
   static const Uc8253X3Config cfg = {
       {lut_x3_vcom_normal, lut_x3_ww_normal, lut_x3_bw_normal, lut_x3_wb_normal, lut_x3_bb_normal},
       {lut_x3_vcom_half, lut_x3_ww_half, lut_x3_bw_half, lut_x3_wb_half, lut_x3_bb_half},
@@ -51,6 +53,7 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
        lut_x3_bb_aa_pre_bw_mid},
       42,  // controller accepts 42 bytes of each 43-byte array
       &directGray,
+      &pulseBank,
   };
   return cfg;
 }
@@ -555,6 +558,37 @@ void Uc8253X3Driver::requestResync(uint8_t settlePasses) {
 void Uc8253X3Driver::skipInitialResync() {
   _initialFullSyncsRemaining = 0;
   _redRamSynced = true;
+}
+
+bool Uc8253X3Driver::displayPulse(EpdBus& bus, const uint8_t* blackMask, const uint8_t* whiteMask) {
+  if (!_cfg.pulse) return false;
+  if ((blackMask == nullptr) != (whiteMask == nullptr)) return false;
+
+  _inGrayscaleMode = false;
+  _directGrayPass = false;
+  _directGrayOnPanel = false;
+  _grayState.lsbValid = false;
+  // Controller DTM1/DTM2 now hold pulse selector masks rather than a differential
+  // B/W baseline; force a clean full resync on the next normal display() call.
+  _redRamSynced = false;
+
+  loadBankCdi(bus, 0x29, 0x07, *_cfg.pulse);
+  if (blackMask && whiteMask) {
+    bus.sendPlaneFlipped(CMD_DTM1, blackMask, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+    bus.sendPlaneFlipped(CMD_DTM2, whiteMask, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  } else {
+    // HOLD ending scan: all pixels enter BB (00 -> 0 V).
+    bus.fillPlane(CMD_DTM1, 0x00, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+    bus.fillPlane(CMD_DTM2, 0x00, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  }
+
+  // Keep analog supply warm across consecutive pulse scans.
+  triggerRefresh(bus, false, blackMask ? " X3_PULSE" : " X3_PULSE_HOLD");
+  return true;
 }
 
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {

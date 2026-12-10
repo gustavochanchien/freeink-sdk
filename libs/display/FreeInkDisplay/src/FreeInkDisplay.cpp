@@ -739,6 +739,32 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 
 void FreeInkDisplay::displayBufferAsync(RefreshMode mode) { displayAsyncImpl(mode, /*turnOffScreen=*/false); }
 
+bool FreeInkDisplay::displayPulse(const uint8_t* blackMask, const uint8_t* whiteMask) {
+  if (!_driver || !blackMask || !whiteMask) return false;
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool ok = _driver->displayPulse(_bus, blackMask, whiteMask);
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  if (ok) _shadowValid = false;
+#endif
+  return ok;
+}
+
+bool FreeInkDisplay::displayPulseHold() {
+  if (!_driver) return false;
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool ok = _driver->displayPulse(_bus, nullptr, nullptr);
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  if (ok) _shadowValid = false;
+#endif
+  return ok;
+}
+
 void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow) {
   cancelGrayscalePass();
   _grayPassFailed = false;

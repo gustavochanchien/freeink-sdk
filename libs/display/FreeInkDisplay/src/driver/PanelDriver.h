@@ -99,6 +99,17 @@ class PanelDriver {
     (void)fb;
   }
 
+  // EXPERIMENTAL: 1-frame per-pixel pulse drive (PaperBoy / InkBoy style).
+  // `blackMask` and `whiteMask` are full-panel disjoint 1bpp planes (1 = pulse).
+  // Passing both as nullptr emits an all-HOLD ending scan. Returns false when
+  // unsupported by the active panel driver.
+  virtual bool displayPulse(EpdBus& bus, const uint8_t* blackMask, const uint8_t* whiteMask) {
+    (void)bus;
+    (void)blackMask;
+    (void)whiteMask;
+    return false;
+  }
+
   // Re-seed the controller's host-managed previous-frame plane (SSD1677 RED RAM)
   // with `buf`, WITHOUT triggering a refresh. A dual-buffer fast refresh only
   // writes RED from `prev` at its start, so between refreshes RED holds the frame

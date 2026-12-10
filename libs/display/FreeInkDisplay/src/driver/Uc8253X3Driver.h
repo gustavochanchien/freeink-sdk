@@ -38,6 +38,8 @@ struct Uc8253X3Config {
   uint8_t lutLen;          // bytes per LUT sent to the controller (42)
   const Uc8253LutBank *directGray =
       nullptr; // optional direct grayscale waveform
+  const Uc8253LutBank *pulse =
+      nullptr; // optional experimental 1-frame per-pixel pulse bank
 };
 
 const Uc8253X3Config& uc8253X3DefaultConfig();
@@ -55,6 +57,7 @@ class Uc8253X3Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool displayPulse(EpdBus& bus, const uint8_t* blackMask, const uint8_t* whiteMask) override;
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                             RefreshMode fallback, bool turnOff) override;
   void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,

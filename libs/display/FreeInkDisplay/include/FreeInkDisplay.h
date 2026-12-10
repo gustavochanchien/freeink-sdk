@@ -282,6 +282,11 @@ class FreeInkDisplay {
 
   // EXPERIMENTAL: Windowed update - display only a rectangular region
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+  // EXPERIMENTAL: 1-frame per-pixel pulse drive (PaperBoy / InkBoy style).
+  // `blackMask` and `whiteMask` are full-panel disjoint 1bpp planes (1 = pulse).
+  // displayPulseHold() sends the all-HOLD ending scan once motion settles.
+  bool displayPulse(const uint8_t* blackMask, const uint8_t* whiteMask);
+  bool displayPulseHold();
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
   bool canUpdateGrayscaleWindow() const;
