@@ -130,6 +130,10 @@ class EpdBus {
     void data(uint8_t d);
     uint8_t transfer(uint8_t d);
     void writeBytes(const uint8_t* d, uint16_t len);
+    // Select data mode (DC=HIGH) once and stream subsequent bursts without
+    // toggling DC on every scanline.
+    void setDataMode();
+    void writeBytesRaw(const uint8_t* d, uint16_t len);
 
    private:
     EpdBus* _bus = nullptr;

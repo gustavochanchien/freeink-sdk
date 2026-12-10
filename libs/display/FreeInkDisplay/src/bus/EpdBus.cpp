@@ -132,6 +132,10 @@ void EpdBus::Transaction::writeBytes(const uint8_t* d, uint16_t len) {
   SPI.writeBytes(d, len);
 }
 
+void EpdBus::Transaction::setDataMode() { digitalWrite(_bus->_pins.dc, HIGH); }
+
+void EpdBus::Transaction::writeBytesRaw(const uint8_t* d, uint16_t len) { SPI.writeBytes(d, len); }
+
 EpdBus::~EpdBus() {
 #if defined(ARDUINO) && defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
   if (_spiApbLock != nullptr) {
@@ -514,8 +518,28 @@ void EpdBus::waitRefreshComplete(const char* tag) {
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
   cmd(ramCmd);  // own CS pulse
   auto txn = beginTxn();  // single CS-low burst for the whole plane
+  txn.setDataMode();
+  if (widthBytes == 0 || height == 0) return;
+
+  // Pack multiple reversed scanlines into one 4-byte-aligned burst to avoid
+  // hundreds of tiny per-row SPI FIFO setups and redundant DC pin writes.
+  alignas(4) uint8_t chunk[512];
+  if (widthBytes <= sizeof(chunk)) {
+    const uint16_t rowsPerBurst = static_cast<uint16_t>(sizeof(chunk) / widthBytes);
+    int y = static_cast<int>(height) - 1;
+    while (y >= 0) {
+      uint16_t burstBytes = 0;
+      for (uint16_t r = 0; r < rowsPerBurst && y >= 0; ++r, --y) {
+        memcpy(chunk + burstBytes, plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+        burstBytes = static_cast<uint16_t>(burstBytes + widthBytes);
+      }
+      txn.writeBytesRaw(chunk, burstBytes);
+    }
+    return;
+  }
+
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
-    txn.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+    txn.writeBytesRaw(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
 }
 
@@ -523,10 +547,30 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
                                       uint16_t widthBytes) {
   // Streams ~plane[i] row-reversed without a host-side copy of the inverted
   // frame (the C3 boards have no RAM to spare for one). Same single CS-low
-  // burst contract as sendPlaneFlipped().
-  uint8_t chunk[128];
+  // burst contract as sendPlaneFlipped(), batched into 4-byte-aligned chunks.
+  alignas(4) uint8_t chunk[512];
   cmd(ramCmd);
   auto txn = beginTxn();
+  txn.setDataMode();
+  if (widthBytes == 0 || height == 0) return;
+
+  if (widthBytes <= sizeof(chunk)) {
+    const uint16_t rowsPerBurst = static_cast<uint16_t>(sizeof(chunk) / widthBytes);
+    int y = static_cast<int>(height) - 1;
+    while (y >= 0) {
+      uint16_t burstBytes = 0;
+      for (uint16_t r = 0; r < rowsPerBurst && y >= 0; ++r, --y) {
+        const uint8_t* row = plane + static_cast<uint32_t>(y) * widthBytes;
+        for (uint16_t i = 0; i < widthBytes; ++i) {
+          chunk[burstBytes + i] = static_cast<uint8_t>(~row[i]);
+        }
+        burstBytes = static_cast<uint16_t>(burstBytes + widthBytes);
+      }
+      txn.writeBytesRaw(chunk, burstBytes);
+    }
+    return;
+  }
+
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
     const uint8_t* row = plane + static_cast<uint32_t>(y) * widthBytes;
     uint16_t offset = 0;
@@ -535,26 +579,26 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
                              ? static_cast<uint16_t>(widthBytes - offset)
                              : static_cast<uint16_t>(sizeof(chunk));
       for (uint16_t i = 0; i < n; ++i) chunk[i] = static_cast<uint8_t>(~row[offset + i]);
-      txn.writeBytes(chunk, n);
+      txn.writeBytesRaw(chunk, n);
       offset = static_cast<uint16_t>(offset + n);
     }
   }
 }
 
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
-  // Reusable constant-fill chunk; wide rows are written in multiple bursts so a
-  // widthBytes larger than the chunk is streamed in full (no silent truncation).
-  uint8_t chunk[128];
+  // Reusable 4-byte-aligned constant-fill chunk streamed in full bursts with a
+  // single DC=HIGH setup across the entire plane.
+  alignas(4) uint8_t chunk[512];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();
-  for (uint16_t y = 0; y < height; y++) {
-    uint16_t remaining = widthBytes;
-    while (remaining) {
-      const uint16_t n = remaining < sizeof(chunk) ? remaining : static_cast<uint16_t>(sizeof(chunk));
-      txn.writeBytes(chunk, n);
-      remaining = static_cast<uint16_t>(remaining - n);
-    }
+  txn.setDataMode();
+  uint32_t remaining = static_cast<uint32_t>(height) * widthBytes;
+  while (remaining > 0) {
+    const uint16_t n = remaining < sizeof(chunk) ? static_cast<uint16_t>(remaining)
+                                                 : static_cast<uint16_t>(sizeof(chunk));
+    txn.writeBytesRaw(chunk, n);
+    remaining -= n;
   }
 }
 
