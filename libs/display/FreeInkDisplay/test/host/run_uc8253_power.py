@@ -86,17 +86,19 @@ int main() {
  assert(caps.supported() && caps.stripUploads && !caps.asyncBase && !caps.stagingWhileBusy);
  assert(d.grayscaleCapabilities(freeink::GrayscaleMode::Direct).base == freeink::GrayscaleBase::Combined);
  std::vector<uint8_t> fb(792/8*528, 0xAA); d.begin(bus);
- // Rollback: both splash and first real screen clean; only the third paint is fast.
- assert(!d.supportsAsyncDisplay());
- assert(!d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
- assert(bus.refreshes == 2 && bus.pollingRefreshWaits == 2);
+ // ISR-driven async refresh: displayStart launches DRF and displayFinish completes via interrupt wait.
+ assert(d.supportsAsyncDisplay());
+ assert(d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
+ assert(bus.refreshes == 1 && bus.pollingRefreshWaits == 0 && bus.interruptWaits == 0);
+ d.displayFinish(bus,fb.data());
+ assert(bus.refreshes == 2 && bus.pollingRefreshWaits == 0 && bus.interruptWaits == 2);
  assert(bus.oldPlane == fb && bus.newPlane == fb);
  d.displayFinish(bus,fb.data());
- assert(bus.refreshes == 2);
+ assert(bus.refreshes == 2 && bus.interruptWaits == 2);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 5);
+ assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 0 && bus.interruptWaits == 5);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 6 && bus.interruptWaits == 0);
+ assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 0 && bus.interruptWaits == 6);
  assert(bus.powerOns == 1);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
  assert(bus.powerOns == 1);
@@ -125,7 +127,7 @@ int main() {
  d.cleanupGrayscaleBuffers(bus, fb.data());
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
- assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
+ assert(bus.refreshes == before + 1 && bus.pollingRefreshWaits == 0 && bus.interruptWaits > 0);
  // Idle POF after 1.5 s static display; wake stays on Fast without Half promotion.
  const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
  const auto ultraVcom = freeink::uc8253X3DefaultConfig().ultra.vcom;
