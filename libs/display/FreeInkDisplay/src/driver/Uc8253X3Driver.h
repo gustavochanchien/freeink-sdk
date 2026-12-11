@@ -57,6 +57,9 @@ class Uc8253X3Driver : public PanelDriver {
   void controllerIdle(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
+  bool supportsAsyncDisplay() const override { return true; }
   bool displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
                      RefreshMode mode, bool turnOff) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
@@ -107,6 +110,11 @@ private:
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  bool _pendingRefresh = false;
+  bool _pendingTurnOff = false;
+  bool _pendingFastMode = false;
+  bool _pendingDoFullSync = false;
+  uint8_t _pendingPostConditionPasses = 0;
   bool _idleParked = false;
   unsigned long _lastRefreshMs = 0;
   bool _redRamSynced = false;

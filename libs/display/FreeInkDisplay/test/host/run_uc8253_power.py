@@ -85,17 +85,20 @@ int main() {
  assert(caps.supported() && caps.stripUploads && !caps.asyncBase && !caps.stagingWhileBusy);
  assert(d.grayscaleCapabilities(freeink::GrayscaleMode::Direct).base == freeink::GrayscaleBase::Combined);
  std::vector<uint8_t> fb(792/8*528, 0xAA); d.begin(bus);
- // Rollback: both splash and first real screen clean; only the third paint is fast.
- assert(!d.supportsAsyncDisplay());
- assert(!d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
- assert(bus.refreshes == 2 && bus.pollingRefreshWaits == 2);
- assert(bus.oldPlane == fb && bus.newPlane == fb);
+ // Async ISR-driven refresh: both boot cleans still run, third paint is fast,
+ // and DRF completion waits use interrupt-driven waitRefreshComplete().
+ assert(d.supportsAsyncDisplay());
+ assert(d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
+ assert(bus.refreshes == 1 && bus.interruptWaits == 0 && bus.pollingRefreshWaits == 0);
  d.displayFinish(bus,fb.data());
+ assert(bus.refreshes == 2 && bus.interruptWaits == 2 && bus.pollingRefreshWaits == 0);
+ assert(bus.oldPlane == fb && bus.newPlane == fb);
+ d.displayFinish(bus,fb.data());  // idempotent when no refresh pending
  assert(bus.refreshes == 2);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 5);
+ assert(bus.refreshes == 5 && bus.interruptWaits == 5 && bus.pollingRefreshWaits == 0);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 6 && bus.interruptWaits == 0);
+ assert(bus.refreshes == 6 && bus.interruptWaits == 6 && bus.pollingRefreshWaits == 0);
  assert(bus.powerOns == 1);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
  assert(bus.powerOns == 1);
@@ -116,16 +119,17 @@ int main() {
    d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
    assert(bus.newPlane == fb && bus.oldPlane == fb);
  }
- // Rollback: restored B/W RAM permits a differential gray base after an AA pass.
+ // Restored B/W RAM permits a differential gray base after an AA pass.
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
  d.copyGrayscaleLsb(bus, fb.data());
  d.copyGrayscaleMsb(bus, fb.data());
  d.displayGray(bus, fb.data(), false, nullptr, false);
  d.cleanupGrayscaleBuffers(bus, fb.data());
  const auto before = bus.refreshes;
+ const auto beforeIrq = bus.interruptWaits;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
- assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ assert(bus.refreshes == before + 1 && bus.interruptWaits == beforeIrq + 1 && bus.pollingRefreshWaits == 0);
+ std::cout << "PASS: UC8253 async ISR refresh, boot cleans, gray baseline, power and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"

@@ -94,7 +94,7 @@ void Uc8253X3Driver::triggerRefresh(EpdBus &bus, bool turnOff,
     _isScreenOn = true;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(label);
+  bus.waitRefreshComplete(label);
   _lastRefreshMs = millis();
   _idleParked = false;
   if (turnOff) {
@@ -157,6 +157,7 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
   bus.cmd(CMD_DATA_STOP);
 
   _isScreenOn = false;
+  _pendingRefresh = false;
   _idleParked = false;
   _lastRefreshMs = 0;
 }
@@ -164,6 +165,7 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
 void Uc8253X3Driver::begin(EpdBus& bus) {
   bus.reset(50);  // X3 needs an extra settle after reset
   _redRamSynced = false;
+  _pendingRefresh = false;
   _idleParked = false;
   _lastRefreshMs = 0;
   _initialFullSyncsRemaining = 2;
@@ -180,6 +182,11 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
 }
 
 void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  displayStart(bus, fb, prev, mode, turnOff);
+  displayFinish(bus, fb);
+}
+
+bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)prev;
   const bool leavingDirectGray = _directGrayOnPanel;
   _absoluteInput = false;
@@ -241,6 +248,12 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _needsTurboClean = false;
   }
 
+  uint8_t postConditionPasses = 0;
+  if (doFullSync) {
+    if (forcedFullSync) postConditionPasses = _forcedConditionPassesNext;
+    else if (_initialFullSyncsRemaining == 1) postConditionPasses = 1;
+  }
+
   // PON only when the rails are down: a redundant PON on a powered UC8253 gives
   // no BUSY LOW edge, so the X3TwoPhase wait burns its 1000 ms ceiling.
   if (!_isScreenOn) {
@@ -249,30 +262,44 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _isScreenOn = true;
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" X3_DRF");
+  // Confirm the waveform started (BUSY_N dropped LOW) before returning so
+  // displayFinish() only rides out the ISR completion edge.
+  {
+    const int8_t busyPin = bus.pins().busy;
+    const unsigned long t0 = millis();
+    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+  }
+  _pendingTurnOff = turnOff;
+  _pendingFastMode = fastMode;
+  _pendingDoFullSync = doFullSync;
+  _pendingPostConditionPasses = postConditionPasses;
+  _pendingRefresh = true;
+  return true;
+}
+
+void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  if (!_pendingRefresh) return;
+  _pendingRefresh = false;
+
+  bus.waitRefreshComplete(" X3_DRF");
   _lastRefreshMs = millis();
   _idleParked = false;
-  if (turnOff) {
+  if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3_POF");
     _isScreenOn = false;
   }
 
-  if (!fastMode) delay(200);
+  if (!_pendingFastMode) delay(200);
 
-  uint8_t postConditionPasses = 0;
-  if (doFullSync) {
-    if (forcedFullSync) postConditionPasses = _forcedConditionPassesNext;
-    else if (_initialFullSyncsRemaining == 1) postConditionPasses = 1;
-  }
-  if (postConditionPasses > 0) {
+  if (_pendingPostConditionPasses > 0 && fb) {
     const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
     const uint16_t yEnd = static_cast<uint16_t>(_h - 1);
     const uint8_t w[9] = {0x00, 0x00, static_cast<uint8_t>(xEnd >> 8), static_cast<uint8_t>(xEnd & 0xFF),
                           0x00, 0x00, static_cast<uint8_t>(yEnd >> 8), static_cast<uint8_t>(yEnd & 0xFF),
                           0x01};
     loadBankCdi(bus, 0xA9, 0x07, _cfg.normal);  // _normal: OEM normal loader CDI 0xA9
-    for (uint8_t i = 0; i < postConditionPasses; i++) {
+    for (uint8_t i = 0; i < _pendingPostConditionPasses; i++) {
       bus.cmd(CMD_PARTIAL_IN);
       bus.cmdData(CMD_PARTIAL_WINDOW, w, 9);
       bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
@@ -282,26 +309,28 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   }
 
   // Sync DTM1 ("old" RAM) with the current frame for the next fast diff.
-  bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
+  if (fb) {
+    bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  }
   // Both DTM planes now hold a BW frame, not grayscale planes, so the next
   // displayGrayscaleBase() can take the differential happy path. Without this
   // clear, lsbValid stays true after any grayscale page and pins
   // cleanBaseNeeded on forever.
   _grayState.lsbValid = false;
-  _redRamSynced = true;
+  _redRamSynced = (fb != nullptr);
 
   // First differential after a full garbles on X3; spend a no-op fast settle of
   // the just-displayed frame so the caller's next diff is clean.
-  if (doFullSync) {
+  if (_pendingDoFullSync && fb) {
     loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
-    triggerRefresh(bus, turnOff);
+    triggerRefresh(bus, _pendingTurnOff);
     bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
     bus.cmd(CMD_DATA_STOP);
   }
 
-  if (doFullSync && _initialFullSyncsRemaining > 0) {
+  if (_pendingDoFullSync && _initialFullSyncsRemaining > 0) {
     _initialFullSyncsRemaining--;
   }
   _forceFullSyncNext = false;
@@ -580,7 +609,9 @@ void Uc8253X3Driver::skipInitialResync() {
 
 void Uc8253X3Driver::controllerIdle(EpdBus& bus) {
   constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
-  if (!_isScreenOn || _directGrayPass || _needsTurboClean || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  if (!_isScreenOn || _pendingRefresh || _directGrayPass || _needsTurboClean ||
+      millis() - _lastRefreshMs < IDLE_POWER_OFF_MS)
+    return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitBusy(" X3_IDLE_POF");
   _isScreenOn = false;
@@ -606,7 +637,7 @@ bool Uc8253X3Driver::displayRegion(EpdBus& bus, const uint8_t* fb, uint16_t x, u
 
 bool Uc8253X3Driver::hasPendingMaintenance() const {
   constexpr unsigned long TURBO_SETTLE_IDLE_MS = 1200;
-  return _needsTurboClean && _redRamSynced && !_inGrayscaleMode && !_directGrayPass &&
+  return _needsTurboClean && _redRamSynced && !_pendingRefresh && !_inGrayscaleMode && !_directGrayPass &&
          (millis() - _lastUltraMs >= TURBO_SETTLE_IDLE_MS);
 }
 
@@ -619,6 +650,7 @@ void Uc8253X3Driver::runMaintenance(EpdBus& bus) {
 }
 
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
+  _pendingRefresh = false;
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;
