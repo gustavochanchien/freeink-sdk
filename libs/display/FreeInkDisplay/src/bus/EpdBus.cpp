@@ -426,6 +426,28 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
   }
 }
 
+bool EpdBus::waitForBusyStart(const uint32_t timeoutMs, const char* tag) {
+  const unsigned long start = millis();
+  if (_pins.busy < 0) {
+    _lastBusyStartMs = 0;
+    return false;
+  }
+  while (!isBusy()) {
+    if (millis() - start >= timeoutMs) {
+      _lastBusyStartMs = timeoutMs;
+      _busyStartTimeouts++;
+      if (Serial) {
+        Serial.printf("[%lu]   EPD BUSY did not start: %s (%lu ms)\n", millis(), tag ? tag : "(untagged)",
+                      static_cast<unsigned long>(timeoutMs));
+      }
+      return false;
+    }
+    delay(1);
+  }
+  _lastBusyStartMs = static_cast<uint32_t>(millis() - start);
+  return true;
+}
+
 void EpdBus::waitRefreshComplete(const char* tag) {
   // The X4 Pro UC production wait is level-based, not edge-qualified. Keep the
   // same one-tick/idle-HIGH rule for refresh completion so a missed assertion
