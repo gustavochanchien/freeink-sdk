@@ -61,9 +61,6 @@ class Uc8253X3Driver : public PanelDriver {
   void setFastUiMode(bool enabled) override { _fastUiMode = enabled; }
   bool hasPendingMaintenance() const override;
   void runMaintenance(EpdBus& bus) override;
-  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
-  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
-  bool supportsAsyncDisplay() const override { return true; }
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                             RefreshMode fallback, bool turnOff) override;
   void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,
@@ -108,13 +105,7 @@ private:
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
-  bool _idleParked = false;
   unsigned long _lastRefreshMs = 0;
-  bool _pendingRefresh = false;
-  bool _pendingTurnOff = false;
-  bool _pendingFastMode = false;
-  bool _pendingDoFullSync = false;
-  uint8_t _pendingPostConditionPasses = 0;
   bool _redRamSynced = false;
   bool _inGrayscaleMode = false;
   bool _absoluteInput = false;
