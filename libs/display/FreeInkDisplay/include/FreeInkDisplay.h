@@ -92,6 +92,11 @@ class FreeInkDisplay {
   // Selected controller/backend identity; nullptr until a driver is selected by begin().
   // Read-only: never probes hardware or substitutes the board profile default.
   const char* getControllerName() const;
+  // BUSY-start handshake health (EpdBus::waitForBusyStart), for field
+  // diagnostics: how long the last refresh took to start, and how many
+  // refreshes never started since boot.
+  uint32_t lastBusyStartMs() const { return _bus.lastBusyStartMs(); }
+  uint32_t busyStartTimeouts() const { return _bus.busyStartTimeouts(); }
   // Panel part number when the board's probe identified one; nullptr otherwise.
   // Read-only like getControllerName().
   const char* getPanelName() const;
