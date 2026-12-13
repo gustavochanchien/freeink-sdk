@@ -48,6 +48,7 @@ class Uc8279Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
 
   // --- 4-level grayscale / anti-aliasing (mirrors the UC8253 X3 sibling) ---
   // Two 1bpp planes (LSB -> DTM1/old, MSB -> DTM2/new) encode 4 levels; the
@@ -115,6 +116,11 @@ class Uc8279Driver : public PanelDriver {
   // gray bank/planes are loaded so the next B/W turn must revert; _lsbValid
   // means gray planes were written over DTM1/DTM2 (no valid B/W baseline).
   bool _inGrayscaleMode = false;
+  // Night mode (the facade sends inverted frames); see displayStart().
+  bool _darkBackground = false;
+  // Generous: a healthy panel returns as soon as BUSY asserts, and field X3
+  // units have been seen starting well past one second after a re-sense.
+  static constexpr uint32_t kBusyStartTimeoutMs = 3000;
   bool _lsbValid = false;
   bool _directGrayPass = false;
   bool _directGrayOnPanel = false;

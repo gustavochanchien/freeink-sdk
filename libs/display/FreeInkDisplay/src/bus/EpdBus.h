@@ -167,6 +167,15 @@ class EpdBus {
   // poll) before arming, so it is safe to call right after firing the refresh.
   void waitRefreshComplete(const char* tag = nullptr);
 
+  // Wait (bounded) for BUSY to assert after a refresh command, i.e. for the
+  // waveform to actually start. Returns false, and logs, if it never does
+  // within timeoutMs. A healthy panel returns as soon as BUSY asserts.
+  bool waitForBusyStart(uint32_t timeoutMs, const char* tag = nullptr);
+  // How long the last waitForBusyStart() took (its timeout when it failed).
+  uint32_t lastBusyStartMs() const { return _lastBusyStartMs; }
+  // waitForBusyStart() timeouts since boot, for field diagnostics.
+  uint32_t busyStartTimeouts() const { return _busyStartTimeouts; }
+
   // Instantaneous BUSY-pin read for non-blocking refresh polling. The UC/X3
   // active-low conventions both terminate HIGH, so LOW reports busy.
   bool isBusy() const {
@@ -220,6 +229,8 @@ class EpdBus {
  private:
   // Busy-wait hooks (see setBusyWaitHooks / setBusyWaitSliceHook)
   static constexpr unsigned long BUSY_WAIT_HOOK_THRESHOLD_MS = 20;
+  uint32_t _lastBusyStartMs = 0;
+  uint32_t _busyStartTimeouts = 0;
   void (*_busyWaitBeginHook)() = nullptr;
   void (*_busyWaitEndHook)() = nullptr;
   bool (*_busyWaitSliceHook)(int8_t busyPin, uint8_t busyLevel) = nullptr;

@@ -125,9 +125,11 @@ void Uc8279Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, 
 bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
                                 const uint8_t *prev, RefreshMode mode,
                                 bool turnOff) {
-  // After a Direct gray pass DTM1/DTM2 hold gray selectors, and before the
-  // first paint DTM1 is unknown. Either way there is no binary OLD frame.
-  const bool unknownOld = _directGrayOnPanel || !_oldPlaneValid;
+  // After a Direct gray pass DTM1/DTM2 hold gray selectors, before the first
+  // paint DTM1 is unknown, and an LSB gray plane in DTM1 (including one from a
+  // grayscale pass that was abandoned before displayGray()) replaced the
+  // displayed frame. In all three cases there is no binary OLD frame.
+  const bool unknownOld = _directGrayOnPanel || !_oldPlaneValid || _lsbValid;
   _directGrayOnPanel = false;
   _directGrayPass = false;
   (void)prev; // single-buffer: DTM1 holds the previous frame from
@@ -150,12 +152,24 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
   // selects only the WW and BB rows. Both drive +26/-26 frames and end on the
   // target. A white OLD would select the one-way WB row (+26) for every black
   // pixel, and that net DC accumulates over Direct <-> B/W round trips.
+  //
+  // The PTL window survives PTOUT, and preconditionGrayscale() and
+  // writeGrayscalePlaneStrip() leave a narrow one behind. Re-enter partial mode
+  // with the full 792x528 window before any plane write so DTM2 and the
+  // refresh always cover the whole panel.
+  grayWindowIn(bus);
   if (unknownOld) {
-    grayWindowIn(bus);
     bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
     bus.cmd(CMD_DATA_STOP);
-  } else {
-    bus.cmd(CMD_PARTIAL_IN);  // enter the full-panel PTL window set in init
+  } else if (_darkBackground && !useGc) {
+    // Night mode: a DU fast refresh idles unchanged pixels, so the light
+    // residue each white->black transition leaves builds up in the black
+    // background between GC passes. Write OLD as the complement of the target
+    // so every pixel classifies as changed and is re-driven toward its target
+    // (no visible change for pixels already there). displayFinish() restores
+    // the true baseline in DTM1 afterwards.
+    bus.sendPlaneFlippedInverted(CMD_DTM1, fb, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
   }
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
@@ -175,11 +189,24 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
   }
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Confirm the waveform started (BUSY_N dropped LOW) before returning so
-  // displayFinish() only rides out the completion edge.
-  {
-    const int8_t busyPin = bus.pins().busy;
-    const unsigned long t0 = millis();
-    while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
+  // displayFinish() only rides out the completion edge. The old 50 ms poll
+  // fell through silently on units that assert BUSY late (cold wake, OTP
+  // temperature re-sense); the completion wait then saw an idle line, and the
+  // DTM1 sync could land while the waveform was still running.
+  if (!bus.waitForBusyStart(kBusyStartTimeoutMs, " 8279_DRF start")) {
+    // The controller never started: planes are still loaded, so one re-issued
+    // DRF is safe and recovers a missed command.
+    bus.cmd(CMD_DISPLAY_REFRESH);
+    if (!bus.waitForBusyStart(kBusyStartTimeoutMs, " 8279_DRF retry")) {
+      // Still nothing ran. DTM1 may already hold the target (unknownOld path)
+      // while the panel shows the old frame, so neither RAM plane is a valid
+      // baseline. Reinitialize the controller; the next paint is a clean GC.
+      _pendingRefresh = false;
+      bus.reset(50);
+      initController(bus);
+      _forceFullSyncNext = true;
+      return false;
+    }
   }
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
@@ -205,6 +232,7 @@ void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   bus.cmd(CMD_DATA_STOP);
   bus.cmd(CMD_PARTIAL_OUT);
   _oldPlaneValid = true;
+  _lsbValid = false;  // DTM1 holds the B/W frame again, not a gray plane
   _firstRefresh = false;
   _forceFullSyncNext = false;
   // Spend one unit of the boot initial-full budget per GC refresh, so the first

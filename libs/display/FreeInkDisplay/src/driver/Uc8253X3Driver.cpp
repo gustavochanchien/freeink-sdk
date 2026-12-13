@@ -187,8 +187,10 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _redRamSynced = false;
     _inGrayscaleMode = false;
   }
-  if (!_isScreenOn && !turnOff) {
-    mode = RefreshMode::Half;  // wake transition gets a stronger waveform
+  if (!_isScreenOn && !turnOff && mode == RefreshMode::Fast) {
+    // Wake transition gets a stronger waveform. Only promote Fast: an explicit
+    // Full request after an idle power-off must stay Full, not drop to Half.
+    mode = RefreshMode::Half;
   }
   if (_inGrayscaleMode) {
     grayscaleRevert(bus, fb);
